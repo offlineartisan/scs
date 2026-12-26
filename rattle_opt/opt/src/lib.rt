@@ -1,0 +1,148 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Verified 4-way AVX2/FMA CSC transpose-SpMV (`scs_accum_by_atrans_opt`).
+//! Reuses `dsp_core::{add64, dot4_fma64, fir_mac_fma64, fir_mac_fma_f64x4, load_f64x4}`
+//! and `dsp_core::{valid_csr, u32_at, dot_4way_eq_seq_q, Near, Estimate}`.
+
+use core::simd::f64x4;
+use dsp_core::{add64, dot4_fma64, fir_mac_fma64, fir_mac_fma_f64x4, load_f64x4};
+
+ghost { from Rattle.dsp_core.specs use clane_f64, dot4_fma64 as dot4_fma64_spec, lane_f64, u32_at, valid_csr };
+ghost { from RattleIeee.Float use canonicalize };
+
+/// Verified 4-element CSC column block dot product reusing `dsp_core::dot4_fma64`.
+#[inline(always)]
+pub fn scs_col_dot4_fma(
+    ax: &[f64],
+    ai: &[u32],
+    x: &[f64],
+    p: usize,
+    m: usize,
+) -> f64
+    requires bounds {
+        (p + 4 ≤ length ax.now)
+        × (p + 4 ≤ length ai.now)
+        × (length x.now ≡ m)
+        × (u32_at ai.now p < m)
+        × (u32_at ai.now (p + 1) < m)
+        × (u32_at ai.now (p + 2) < m)
+        × (u32_at ai.now (p + 3) < m)
+    }
+    ensures {
+        canonicalize result
+        ≡ dot4_fma64_spec
+            (lane_f64 ax.now p)
+            (lane_f64 ax.now (p + 1))
+            (lane_f64 ax.now (p + 2))
+            (lane_f64 ax.now (p + 3))
+            (lane_f64 x.now (u32_at ai.now p))
+            (lane_f64 x.now (u32_at ai.now (p + 1)))
+            (lane_f64 x.now (u32_at ai.now (p + 2)))
+            (lane_f64 x.now (u32_at ai.now (p + 3)))
+    }
+{
+    let r0: usize = ai[p] as usize;
+    let r1: usize = ai[p + 1] as usize;
+    let r2: usize = ai[p + 2] as usize;
+    let r3: usize = ai[p + 3] as usize;
+    dot4_fma64(
+        ax[p], ax[p + 1], ax[p + 2], ax[p + 3],
+        x[r0], x[r1], x[r2], x[r3],
+    )
+}
+
+/// Optimized 4-way AVX2/FMA CSC transpose-SpMV: `y += A^T * x`.
+/// Vectorizes contiguous `ax[p..p+4]` loads via `dsp_core::load_f64x4` and
+/// accumulates 4 independent FMA lanes via `dsp_core::fir_mac_fma_f64x4`,
+/// followed by pairwise reduction `(s0 + s1) + (s2 + s3)` and FMA tail.
+#[inline(never)]
+pub fn scs_accum_by_atrans_opt(
+    n: usize,
+    m: usize,
+    nnz: usize,
+    ap: &[u32],
+    ai: &[u32],
+    ax: &[f64],
+    x: &[f64],
+    y: &mut [f64],
+)
+    requires valid { valid_csr ap.now ai.now nnz m n }
+    requires lens {
+        (length ax.now ≡ nnz)
+        × (length x.now ≡ m)
+        × (length y.old ≡ n)
+    }
+    ensures len { length y.new ≡ n }
+    ensures value {
+        (j : ℕ) → j < n →
+            clane_f64 y.new j
+            ≡ specs.col_accum_opt_ieee ax.now ai.now x.now (lane_f64 y.old j)
+                (u32_at ap.now j) (u32_at ap.now (j + 1) - u32_at ap.now j)
+    }
+{
+    let mut j: usize = 0;
+    'col: while j < n {
+        let c1: usize = ap[j] as usize;
+        let c2: usize = ap[j + 1] as usize;
+        let col_len: usize = c2 - c1;
+        let nb: usize = col_len / 4;
+        let mut acc: f64x4 = f64x4::splat(0.0);
+        let mut b: usize = 0;
+        'vec4: while b < nb {
+            let p: usize = c1 + b * 4;
+            let av: f64x4 = load_f64x4(ax, p);
+            let r0: usize = ai[p] as usize;
+            let r1: usize = ai[p + 1] as usize;
+            let r2: usize = ai[p + 2] as usize;
+            let r3: usize = ai[p + 3] as usize;
+            let xv: f64x4 = f64x4::from_array([x[r0], x[r1], x[r2], x[r3]]);
+            acc = fir_mac_fma_f64x4(acc, av, xv);
+            b += 1;
+        }
+        let arr: [f64; 4] = acc.to_array();
+        let s01: f64 = add64(arr[0], arr[1]);
+        let s23: f64 = add64(arr[2], arr[3]);
+        let sum4: f64 = add64(s01, s23);
+        let mut yj: f64 = add64(y[j], sum4);
+        let tail_start: usize = c1 + nb * 4;
+        let mut p: usize = tail_start;
+        'tail: while p < c2 {
+            let row: usize = ai[p] as usize;
+            yj = fir_mac_fma64(yj, ax[p], x[row]);
+            p += 1;
+        }
+        y[j] = yj;
+        j += 1;
+    }
+}
+
+#[test]
+fn test_scs_accum_by_atrans_opt() {
+    // 5x5 CSC matrix with column lengths 0, 1, 4, 5, 9
+    let ap: [u32; 6] = [0, 0, 1, 5, 10, 19];
+    let ai: [u32; 19] = [
+        2,
+        0, 1, 2, 3,
+        0, 1, 2, 3, 4,
+        0, 1, 2, 3, 4, 0, 1, 2, 3,
+    ];
+    let ax: [f64; 19] = [
+        2.0,
+        1.0, 2.0, 3.0, 4.0,
+        1.0, 1.0, 1.0, 1.0, 1.0,
+        0.5, 1.0, 1.5, 2.0, 2.5, -0.5, 1.0, -1.5, 2.0,
+    ];
+    let x: [f64; 5] = [1.0, 2.0, 3.0, 4.0, 5.0];
+    let mut y_base: [f64; 5] = [10.0, 20.0, 30.0, 40.0, 50.0];
+    let mut y_opt: [f64; 5] = [10.0, 20.0, 30.0, 40.0, 50.0];
+    scs_base::scs_accum_by_atrans_base(5, 5, 19, &ap, &ai, &ax, &x, &mut y_base);
+    scs_accum_by_atrans_opt(5, 5, 19, &ap, &ai, &ax, &x, &mut y_opt);
+    assert_eq!(y_opt[0], y_base[0]);
+    assert_eq!(y_opt[1], y_base[1]);
+    assert_eq!(y_opt[2], y_base[2]);
+    assert_eq!(y_opt[3], y_base[3]);
+    assert_eq!(y_opt[4], y_base[4]);
+    let d4 = scs_col_dot4_fma(&ax, &ai, &x, 1, 5);
+    assert_eq!(d4, 30.0);
+}

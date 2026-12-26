@@ -1,0 +1,70 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Verified scalar baseline model of `SCS(accum_by_atrans)` (`linsys/scs_matrix.c`).
+//! Reuses `dsp_core::fir_mac64`, `dsp_core::valid_csr`, `dsp_core::u32_at`, and
+//! `dsp_core::dot_seq_q` from `@rattle_dsp_proofs//dsp_core`.
+
+use dsp_core::fir_mac64;
+
+ghost {
+    from Rattle.dsp_core.specs use clane_f64, lane_f64, u32_at, valid_csr
+};
+
+/// Scalar CSC transpose-SpMV: `y += A^T * x` in the exact IEEE-754 binary64
+/// operation order of unmodified upstream `SCS(accum_by_atrans)`.
+#[inline(never)]
+pub fn scs_accum_by_atrans_base(
+    n: usize,
+    m: usize,
+    nnz: usize,
+    ap: &[u32],
+    ai: &[u32],
+    ax: &[f64],
+    x: &[f64],
+    y: &mut [f64],
+)
+    requires valid { valid_csr ap.now ai.now nnz m n }
+    requires lens {
+        (length ax.now ≡ nnz)
+        × (length x.now ≡ m)
+        × (length y.old ≡ n)
+    }
+    ensures len { length y.new ≡ n }
+    ensures value {
+        (j : ℕ) → j < n →
+            clane_f64 y.new j
+            ≡ specs.col_accum_ieee ax.now ai.now x.now (lane_f64 y.old j)
+                (u32_at ap.now j) (u32_at ap.now (j + 1) - u32_at ap.now j)
+    }
+{
+    let mut j: usize = 0;
+    'col: while j < n {
+        let c1: usize = ap[j] as usize;
+        let c2: usize = ap[j + 1] as usize;
+        let mut yj: f64 = y[j];
+        let mut p: usize = c1;
+        'nnz: while p < c2 {
+            let row: usize = ai[p] as usize;
+            yj = fir_mac64(yj, ax[p], x[row]);
+            p += 1;
+        }
+        y[j] = yj;
+        j += 1;
+    }
+}
+
+#[test]
+fn test_scs_accum_by_atrans_base() {
+    // 3x4 CSC matrix (includes empty col 1, single-entry col 0, 2-entry col 2, 3-entry col 3)
+    let ap: [u32; 5] = [0, 1, 1, 3, 6];
+    let ai: [u32; 6] = [2, 0, 1, 0, 1, 2];
+    let ax: [f64; 6] = [2.0, 3.0, -1.0, 0.5, 4.0, -2.0];
+    let x: [f64; 3] = [10.0, 20.0, 30.0];
+    let mut y: [f64; 4] = [1.0, 2.0, 3.0, 4.0];
+    scs_accum_by_atrans_base(4, 3, 6, &ap, &ai, &ax, &x, &mut y);
+    assert_eq!(y[0], 61.0);
+    assert_eq!(y[1], 2.0);
+    assert_eq!(y[2], 13.0);
+    assert_eq!(y[3], 29.0);
+}

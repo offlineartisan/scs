@@ -1,0 +1,305 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.core.specs.Lemmas.Numbers.Simd use lanes
+from Rattle.dsp_core.specs use clane_f64, fir_mac_fma64, lane_f64, u32_at
+from Rattle.dsp_core.specs.Dot use dot4_fma64, dot_seq_q
+from Rattle.dsp_core.specs.Lemmas.Canon use add-canon-l, add-canon-r, canon, canon-idem, fma-canon-c
+from Rattle.dsp_core.specs.Lemmas.DotAlgebra use dot_4way_eq_seq_q
+from Rattle.dsp_core.specs.Lemmas.ErrorFloats use IsFinite, huge, real, tiny
+from Rattle.dsp_core.specs.Lemmas.ErrorLinear use atom as err_atom, follows, linear, ◌&◌, ◌≤±◌
+from Rattle.dsp_core.specs.Lemmas.Estimate use add_product, check, given, mul
+from Rattle.dsp_core.specs.Lemmas.Near use Near, Near-self, ulp
+from Rattle.scs_base.specs use col_accum_q
+from Rattle.scs_opt.crate.needs use
+    scs_accum_by_atrans_opt-col-preserved-goal, scs_accum_by_atrans_opt-tail-init-goal,
+    scs_accum_by_atrans_opt-tail-preserved-goal
+from Rattle.scs_opt.specs use col_accum_opt_q, lane_fma_ieee, tail_dot_q, tail_fma_ieee
+from RattleFloats.Solve.Rat use alike, atom, ring
+from RattleIeee.Arithmetic use add
+from RattleIeee.Float use Float, binary64, canonical_nan, canonicalize
+from native.List use elements, get_elem?-eq-get_or, lengths, set
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use whole, ◌*◌ as ◌*ℝ◌, ◌+◌ as ◌+ℝ◌, ◌≤◌ as ◌≤ℝ◌
+from reals.Rational.Rat use ℚ, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Regime C (Algebraic equivalence over ℚ):
+-- Splitting a sequential dot product into prefix `off` plus `k` tail terms is exact over ℚ.
+pub dot_seq_split_q :
+    (a b : ℕ → ℚ) (off k : ℕ)
+    → dot_seq_q a b off +ℚ tail_dot_q a b off k ≡ dot_seq_q a b (off + k)
+dot_seq_split_q a b off zero =
+    let h0 : off + 0 ≡ off = omega in
+    let hzero : dot_seq_q a b off +ℚ tail_dot_q a b off zero ≡ dot_seq_q a b off =
+        ring (reify atom) unfold alike in tt in
+    hzero ∙ sym (ap (dot_seq_q a b) h0)
+dot_seq_split_q a b off (suc k) =
+    let ih = dot_seq_split_q a b off k in
+    let hstep : off + suc k ≡ suc (off + k) = omega in
+    let assoc :
+        dot_seq_q a b off +ℚ (tail_dot_q a b off k +ℚ a (off + k) *ℚ b (off + k))
+        ≡ (dot_seq_q a b off +ℚ tail_dot_q a b off k) +ℚ a (off + k) *ℚ b (off + k) =
+        ring (reify atom) unfold alike in tt in
+    assoc
+    ∙ ap (λ s. s +ℚ a (off + k) *ℚ b (off + k)) ih
+    ∙ sym (ap (dot_seq_q a b) hstep)
+
+-- Main Regime C equivalence theorem:
+-- For every CSC column (any starting index `start` and any length `len : ℕ`),
+-- the 4-way striped SIMD FMA accumulation + pairwise reduction + tail computes the
+-- exact same rational value over ℚ as the sequential scalar baseline (`col_accum_q`).
+pub col_accum_opt_eq_base_q :
+    (ax_q x_q : ℕ → ℚ) (ai : List ℕ) (acc : ℚ) (start len : ℕ)
+    → col_accum_opt_q ax_q x_q ai acc start len
+      ≡ col_accum_q ax_q x_q ai acc start len
+col_accum_opt_eq_base_q ax_q x_q ai acc start len =
+    let a : ℕ → ℚ = λ (k : ℕ). ax_q (start + k) in
+    let b : ℕ → ℚ = λ (k : ℕ). x_q (u32_at ai (start + k)) in
+    let nb = len / 4 in
+    let rem = len % 4 in
+    let h4 = dot_4way_eq_seq_q a b nb in
+    let hsplit = dot_seq_split_q a b (nb * 4) rem in
+    let hlen : nb * 4 + rem ≡ len = omega in
+    let reassoc :
+        (acc +ℚ dot_seq_q a b (nb * 4)) +ℚ tail_dot_q a b (nb * 4) rem
+        ≡ acc +ℚ (dot_seq_q a b (nb * 4) +ℚ tail_dot_q a b (nb * 4) rem) =
+        ring (reify atom) unfold alike in tt in
+    ap (λ s. (acc +ℚ s) +ℚ tail_dot_q a b (nb * 4) rem) h4
+    ∙ reassoc
+    ∙ ap (λ d. acc +ℚ d) (hsplit ∙ ap (dot_seq_q a b) hlen)
+
+-- Regime C (Forward-error bound over binary64 via `dsp_core::Near` / `Estimate`):
+-- A 4-term fused FMA dot product (`dot4_fma64`) has forward error at most
+-- `10 * ulp binary64 * (s * t)` (4 roundings of sizes `u, 2u, 3u, 4u`).
+mod _ where
+  unfolding follows
+
+  pub dot4_fma64_near :
+      (a0 a1 a2 a3 b0 b1 b2 b3 : Float) (s t : ℝ)
+      → IsFinite a0 → IsFinite a1 → IsFinite a2 → IsFinite a3
+      → IsFinite b0 → IsFinite b1 → IsFinite b2 → IsFinite b3
+      → (real a0 ≤± s) × (real a1 ≤± s) × (real a2 ≤± s) × (real a3 ≤± s)
+      → (real b0 ≤± t) × (real b1 ≤± t) × (real b2 ≤± t) × (real b3 ≤± t)
+      → (tiny ≤ℝ s *ℝ t) × (whole 4 *ℝ (s *ℝ t) ≤ℝ huge)
+      → Near (whole 4 *ℝ (s *ℝ t)) (whole 10 *ℝ ulp binary64 *ℝ (s *ℝ t))
+          (dot4_fma64 a0 a1 a2 a3 b0 b1 b2 b3)
+          (((real a0 *ℝ real b0 +ℝ real a1 *ℝ real b1) +ℝ real a2 *ℝ real b2) +ℝ real a3 *ℝ real b3)
+  dot4_fma64_near a0 a1 a2 a3 b0 b1 b2 b3 s t
+      fa0 fa1 fa2 fa3 fb0 fb1 fb2 fb3 ba bb range =
+      let est = add_product binary64
+          (given (Near-self s a3 fa3 ba.3))
+          (given (Near-self t b3 fb3 bb.3))
+          (add_product binary64
+            (given (Near-self s a2 fa2 ba.2))
+            (given (Near-self t b2 fb2 bb.2))
+            (add_product binary64
+              (given (Near-self s a1 fa1 ba.1))
+              (given (Near-self t b1 fb1 bb.1))
+              (mul binary64
+                (given (Near-self s a0 fa0 ba.0))
+                (given (Near-self t b0 fb0 bb.0))))) in
+      check est
+        (linear
+          (ba.0 & ba.1 & ba.2 & ba.3 & bb.0 & bb.1 & bb.2 & bb.3 & range)
+          (reify err_atom))
+
+pub ruleset default_tactic = (auto, with_elements, lanes, canon)
+
+pub scs_accum_by_atrans_opt-tail-init {𝓁} : scs_accum_by_atrans_opt-tail-init-goal {𝓁}
+scs_accum_by_atrans_opt-tail-init known =
+    let vinv = known.vec4.invariant in
+    let cinv = known.col.invariant in
+    let hb : known.vec4.b ≡ known.nb.result = omega in
+    let hc1 : known.c1.result ≡ u32_at known.args.ap.now known.col.j =
+        grind_qf only
+            ( known.c1.is
+            , known.element-ap.is
+            , get_elem?-eq-get_or known.args.ap.now 0 {n = known.col.j} (omega known.requires.valid.0)
+            ) in
+    let hc2 : known.c2.result ≡ u32_at known.args.ap.now (known.col.j + 1) =
+        grind_qf only
+            ( known.c2.is
+            , known.element-ap-2.is
+            , get_elem?-eq-get_or known.args.ap.now 0 {n = known.col.j + 1} (omega known.requires.valid.0)
+            ) in
+    let hc1_le_c2 : known.c1.result ≤ known.c2.result =
+        omega (known.requires.valid.2 known.col.j known.col-test.is, hc1, hc2) in
+    let l0 : canonicalize known.element-arr.value
+             ≡ lane_fma_ieee known.args.ax.now known.args.ai.now known.args.x.now
+                 known.c1.result 0 known.nb.result =
+        let h : known.element-arr.value ≡ lane_f64 known.vec4.acc 0 = grind_qf only
+            ( known.element-arr.is
+            , known.to_array-arr.ensures.value
+            , get_elem?-eq-get_or known.vec4.acc canonical_nan {n = 0} (omega known.ranges-vec4.acc-length)
+            ) in
+        ap canonicalize h ∙ vinv.1 0 omega
+        ∙ ap (lane_fma_ieee known.args.ax.now known.args.ai.now known.args.x.now known.c1.result 0) hb in
+    let l1 : canonicalize known.element-arr-2.value
+             ≡ lane_fma_ieee known.args.ax.now known.args.ai.now known.args.x.now
+                 known.c1.result 1 known.nb.result =
+        let h : known.element-arr-2.value ≡ lane_f64 known.vec4.acc 1 = grind_qf only
+            ( known.element-arr-2.is
+            , known.to_array-arr.ensures.value
+            , get_elem?-eq-get_or known.vec4.acc canonical_nan {n = 1} (omega known.ranges-vec4.acc-length)
+            ) in
+        ap canonicalize h ∙ vinv.1 1 omega
+        ∙ ap (lane_fma_ieee known.args.ax.now known.args.ai.now known.args.x.now known.c1.result 1) hb in
+    let l2 : canonicalize known.element-arr-3.value
+             ≡ lane_fma_ieee known.args.ax.now known.args.ai.now known.args.x.now
+                 known.c1.result 2 known.nb.result =
+        let h : known.element-arr-3.value ≡ lane_f64 known.vec4.acc 2 = grind_qf only
+            ( known.element-arr-3.is
+            , known.to_array-arr.ensures.value
+            , get_elem?-eq-get_or known.vec4.acc canonical_nan {n = 2} (omega known.ranges-vec4.acc-length)
+            ) in
+        ap canonicalize h ∙ vinv.1 2 omega
+        ∙ ap (lane_fma_ieee known.args.ax.now known.args.ai.now known.args.x.now known.c1.result 2) hb in
+    let l3 : canonicalize known.element-arr-4.value
+             ≡ lane_fma_ieee known.args.ax.now known.args.ai.now known.args.x.now
+                 known.c1.result 3 known.nb.result =
+        let h : known.element-arr-4.value ≡ lane_f64 known.vec4.acc 3 = grind_qf only
+            ( known.element-arr-4.is
+            , known.to_array-arr.ensures.value
+            , get_elem?-eq-get_or known.vec4.acc canonical_nan {n = 3} (omega known.ranges-vec4.acc-length)
+            ) in
+        ap canonicalize h ∙ vinv.1 3 omega
+        ∙ ap (lane_fma_ieee known.args.ax.now known.args.ai.now known.args.x.now known.c1.result 3) hb in
+    let hs01 : canonicalize known.add64-s01.result
+               ≡ add binary64
+                   (lane_fma_ieee known.args.ax.now known.args.ai.now known.args.x.now known.c1.result 0 known.nb.result)
+                   (lane_fma_ieee known.args.ax.now known.args.ai.now known.args.x.now known.c1.result 1 known.nb.result) =
+        known.add64-s01.ensures.value
+        ∙ sym (add-canon-l binary64 known.element-arr.value known.element-arr-2.value)
+        ∙ sym (add-canon-r binary64 (canonicalize known.element-arr.value) known.element-arr-2.value)
+        ∙ grind_qf only (l0, l1) in
+    let hs23 : canonicalize known.add64-s23.result
+               ≡ add binary64
+                   (lane_fma_ieee known.args.ax.now known.args.ai.now known.args.x.now known.c1.result 2 known.nb.result)
+                   (lane_fma_ieee known.args.ax.now known.args.ai.now known.args.x.now known.c1.result 3 known.nb.result) =
+        known.add64-s23.ensures.value
+        ∙ sym (add-canon-l binary64 known.element-arr-3.value known.element-arr-4.value)
+        ∙ sym (add-canon-r binary64 (canonicalize known.element-arr-3.value) known.element-arr-4.value)
+        ∙ grind_qf only (l2, l3) in
+    let hsum4 : canonicalize known.add64-sum4.result
+                ≡ add binary64
+                    (add binary64
+                      (lane_fma_ieee known.args.ax.now known.args.ai.now known.args.x.now known.c1.result 0 known.nb.result)
+                      (lane_fma_ieee known.args.ax.now known.args.ai.now known.args.x.now known.c1.result 1 known.nb.result))
+                    (add binary64
+                      (lane_fma_ieee known.args.ax.now known.args.ai.now known.args.x.now known.c1.result 2 known.nb.result)
+                      (lane_fma_ieee known.args.ax.now known.args.ai.now known.args.x.now known.c1.result 3 known.nb.result)) =
+        known.add64-sum4.ensures.value
+        ∙ sym (add-canon-l binary64 known.add64-s01.result known.add64-s23.result)
+        ∙ sym (add-canon-r binary64 (canonicalize known.add64-s01.result) known.add64-s23.result)
+        ∙ grind_qf only (hs01, hs23) in
+    let hy0 : known.element-y.value ≡ lane_f64 known.args.y.old known.col.j =
+        grind_qf only
+            ( known.element-y.is
+            , get_elem?-eq-get_or known.col.y canonical_nan {n = known.col.j} (omega cinv.1)
+            , cinv.3 known.col.j omega known.col-test.is
+            ) in
+    let hyj : canonicalize known.add64-yj.result
+              ≡ add binary64 (lane_f64 known.args.y.old known.col.j)
+                  (add binary64
+                    (add binary64
+                      (lane_fma_ieee known.args.ax.now known.args.ai.now known.args.x.now known.c1.result 0 known.nb.result)
+                      (lane_fma_ieee known.args.ax.now known.args.ai.now known.args.x.now known.c1.result 1 known.nb.result))
+                    (add binary64
+                      (lane_fma_ieee known.args.ax.now known.args.ai.now known.args.x.now known.c1.result 2 known.nb.result)
+                      (lane_fma_ieee known.args.ax.now known.args.ai.now known.args.x.now known.c1.result 3 known.nb.result))) =
+        known.add64-yj.ensures.value
+        ∙ sym (add-canon-r binary64 known.element-y.value known.add64-sum4.result)
+        ∙ grind_qf only (hy0, hsum4) in
+    let h0 : known.tail_start.result - known.tail_start.result ≡ zero = omega in
+    let hval =
+        sym (canon-idem known.add64-yj.result)
+        ∙ ap canonicalize hyj
+        ∙ sym (ap (tail_fma_ieee known.args.ax.now known.args.ai.now known.args.x.now _ known.tail_start.result) h0) in
+    (omega, omega hc1_le_c2, hval)
+
+pub scs_accum_by_atrans_opt-tail-preserved {𝓁} : scs_accum_by_atrans_opt-tail-preserved-goal {𝓁}
+scs_accum_by_atrans_opt-tail-preserved known =
+    let tinv = known.tail.invariant in
+    let hstep : known.p.result - known.tail_start.result ≡ suc (known.tail.p - known.tail_start.result) = omega in
+    let hp : known.tail_start.result + (known.tail.p - known.tail_start.result) ≡ known.tail.p = omega in
+    let hc2 : known.c2.result ≤ known.args.nnz =
+        let h_ap2 = known.requires.valid.3 known.col.j known.col-test.is in
+        let h_c2_eq : known.c2.result ≡ u32_at known.args.ap.now (known.col.j + 1) =
+            grind_qf only
+                ( known.c2.is
+                , known.element-ap-2.is
+                , get_elem?-eq-get_or known.args.ap.now 0 {n = known.col.j + 1} (omega known.requires.valid.0)
+                ) in
+        omega (h_ap2, h_c2_eq) in
+    let hp_lt : known.tail.p < known.args.nnz = omega (known.tail-test.is, hc2) in
+    let hax : known.element-ax.value ≡ lane_f64 known.args.ax.now known.tail.p =
+        grind_qf only
+            ( known.element-ax.is
+            , get_elem?-eq-get_or known.args.ax.now canonical_nan {n = known.tail.p} (omega known.requires.lens.0)
+            ) in
+    let hai : known.element-ai.value ≡ u32_at known.args.ai.now known.tail.p =
+        grind_qf only
+            ( known.element-ai.is
+            , get_elem?-eq-get_or known.args.ai.now 0 {n = known.tail.p} (omega known.requires.valid.1)
+            ) in
+    let hrow_lt : known.row.result < known.args.m =
+        let h_ai = known.requires.valid.4 known.tail.p hp_lt in
+        omega (h_ai, known.row.is, hai) in
+    let hx : known.element-x.value ≡ lane_f64 known.args.x.now (u32_at known.args.ai.now known.tail.p) =
+        grind_qf only
+            ( known.element-x.is
+            , known.row.is
+            , hai
+            , get_elem?-eq-get_or known.args.x.now canonical_nan {n = known.row.result} (omega known.requires.lens.1)
+            ) in
+    let hcanon :
+        fir_mac_fma64 known.tail.yj known.element-ax.value known.element-x.value
+        ≡ fir_mac_fma64 (canonicalize known.tail.yj) known.element-ax.value known.element-x.value =
+        sym (fma-canon-c binary64 known.element-ax.value known.element-x.value known.tail.yj) in
+    let hval =
+        known.fir_mac_fma64-yj.ensures.value
+        ∙ hcanon
+        ∙ grind_qf only (tinv.2, hax, hx, hp)
+        ∙ sym (ap (tail_fma_ieee known.args.ax.now known.args.ai.now known.args.x.now _ known.tail_start.result) hstep) in
+    (omega, omega, hval)
+
+pub scs_accum_by_atrans_opt-col-preserved {𝓁} : scs_accum_by_atrans_opt-col-preserved-goal {𝓁}
+scs_accum_by_atrans_opt-col-preserved known =
+    let inv = known.col.invariant in
+    let tinv = known.tail.invariant in
+    let hc1 : known.c1.result ≡ u32_at known.args.ap.now known.col.j =
+        grind_qf only
+            ( known.c1.is
+            , known.element-ap.is
+            , get_elem?-eq-get_or known.args.ap.now 0 {n = known.col.j} (omega known.requires.valid.0)
+            ) in
+    let hc2 : known.c2.result ≡ u32_at known.args.ap.now (known.col.j + 1) =
+        grind_qf only
+            ( known.c2.is
+            , known.element-ap-2.is
+            , get_elem?-eq-get_or known.args.ap.now 0 {n = known.col.j + 1} (omega known.requires.valid.0)
+            ) in
+    let hrem : known.tail.p - known.tail_start.result ≡ (known.c2.result - known.c1.result) % 4 = omega in
+    let hnb : known.nb.result ≡ (known.c2.result - known.c1.result) / 4 = omega in
+    let hts : known.tail_start.result ≡ known.c1.result + ((known.c2.result - known.c1.result) / 4) * 4 = omega in
+    ( omega
+    , grind (lengths, inv.1)
+    , λ k hk.
+        let cases : (k < known.col.j) ⊎ (k ≡ known.col.j) = omega in
+        elim cases
+        [ inl hlt ↦ grind (elements, inv.1, inv.2 k hlt)
+        | inr heq ↦
+            let hlane :
+                clane_f64 (set known.col.y known.col.j known.tail.yj) k
+                ≡ canonicalize known.tail.yj =
+                grind (elements, inv.1, heq) in
+            hlane ∙ grind_qf only (tinv.2, hc1, hc2, hrem, hnb, hts, heq)
+        ]
+    , λ k hge hlt. grind (elements, inv.1, inv.3 k omega hlt)
+    )

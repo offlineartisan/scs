@@ -1,0 +1,44 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.dsp_core.specs use clane_f64, lane_f64, u32_at
+from Rattle.scs_opt.crate.given use scs_accum_by_atrans_opt-given
+from Rattle.scs_opt.specs use col_accum_opt_ieee, lane_fma_ieee, tail_fma_ieee
+from RattleGenerated.Prelude use length, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≤◌
+from RattleIeee.Arithmetic use add
+from RattleIeee.Float use binary64, canonicalize
+
+abbrev pub scs_accum_by_atrans_opt {𝓁} : scs_accum_by_atrans_opt-given {𝓁, _}
+scs_accum_by_atrans_opt = record {
+  col = λ now.
+      (now.j ≤ now.n)
+      × (length now.y.old ≡ now.n)
+      × ((k : ℕ) → k < now.j →
+            clane_f64 now.y.old k
+            ≡ col_accum_opt_ieee now.ax.now now.ai.now now.x.now (lane_f64 now.args.y.old k)
+                (u32_at now.ap.now k) (u32_at now.ap.now (k + 1) - u32_at now.ap.now k))
+      × ((k : ℕ) → now.j ≤ k → k < now.n →
+            lane_f64 now.y.old k ≡ lane_f64 now.args.y.old k);
+  col-measure = λ now. now.n - now.j;
+  vec4 = λ now.
+      (now.b ≤ now.nb)
+      × ((l : ℕ) → l < 4 →
+            clane_f64 now.acc l
+            ≡ lane_fma_ieee now.ax.now now.ai.now now.x.now now.c1 l now.b);
+  vec4-measure = λ now. now.nb - now.b;
+  tail = λ now.
+      (now.tail_start ≤ now.p)
+      × (now.p ≤ now.c2)
+      × (canonicalize now.yj
+         ≡ tail_fma_ieee now.ax.now now.ai.now now.x.now
+             (add binary64 (lane_f64 now.args.y.old now.j)
+                (add binary64
+                   (add binary64
+                      (lane_fma_ieee now.ax.now now.ai.now now.x.now now.c1 0 now.nb)
+                      (lane_fma_ieee now.ax.now now.ai.now now.x.now now.c1 1 now.nb))
+                   (add binary64
+                      (lane_fma_ieee now.ax.now now.ai.now now.x.now now.c1 2 now.nb)
+                      (lane_fma_ieee now.ax.now now.ai.now now.x.now now.c1 3 now.nb))))
+             now.tail_start (now.p - now.tail_start));
+  tail-measure = λ now. now.c2 - now.p;
+}

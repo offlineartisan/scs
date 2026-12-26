@@ -1,0 +1,29 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.dsp_core.specs use clane_f64, lane_f64, u32_at
+from Rattle.scs_base.crate.given use scs_accum_by_atrans_base-given
+from Rattle.scs_base.specs use col_accum_ieee
+from RattleGenerated.Prelude use length, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from RattleIeee.Float use canonicalize
+
+abbrev pub scs_accum_by_atrans_base {𝓁} : scs_accum_by_atrans_base-given {𝓁, _}
+scs_accum_by_atrans_base = record {
+  col = λ now.
+      (now.j ≤ now.n)
+      × (length now.y.old ≡ now.n)
+      × ((k : ℕ) → k < now.j →
+            clane_f64 now.y.old k
+            ≡ col_accum_ieee now.ax.now now.ai.now now.x.now (lane_f64 now.args.y.old k)
+                (u32_at now.ap.now k) (u32_at now.ap.now (k + 1) - u32_at now.ap.now k))
+      × ((k : ℕ) → now.j ≤ k → k < now.n →
+            lane_f64 now.y.old k ≡ lane_f64 now.args.y.old k);
+  col-measure = λ now. now.n - now.j;
+  nnz = λ now.
+      (now.c1 ≤ now.p)
+      × (now.p ≤ now.c2)
+      × (canonicalize now.yj
+         ≡ col_accum_ieee now.ax.now now.ai.now now.x.now (lane_f64 now.args.y.old now.j)
+             now.c1 (now.p - now.c1));
+  nnz-measure = λ now. now.c2 - now.p;
+}

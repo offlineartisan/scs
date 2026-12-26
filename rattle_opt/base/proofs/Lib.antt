@@ -1,0 +1,100 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.dsp_core.specs use clane_f64, fir_mac64, lane_f64, u32_at
+from Rattle.dsp_core.specs.Lemmas.Canon use add-canon-l, canon
+from Rattle.scs_base.crate.needs use
+    scs_accum_by_atrans_base-col-preserved-goal, scs_accum_by_atrans_base-nnz-preserved-goal
+from Rattle.scs_base.specs use col_accum_ieee
+from RattleIeee.Float use binary64, canonical_nan, canonicalize
+from native.List use elements, get_elem?-eq-get_or, lengths, set
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto, with_elements, canon)
+
+pub scs_accum_by_atrans_base-nnz-preserved {𝓁} : scs_accum_by_atrans_base-nnz-preserved-goal {𝓁}
+scs_accum_by_atrans_base-nnz-preserved known =
+    let inv = known.nnz.invariant in
+    let hstep : known.p.result - known.c1.result ≡ suc (known.nnz.p - known.c1.result) = omega in
+    let hp : known.c1.result + (known.nnz.p - known.c1.result) ≡ known.nnz.p = omega in
+    let hc2 : known.c2.result ≤ known.args.nnz =
+        let h_ap2 = known.requires.valid.3 known.col.j known.col-test.is in
+        let h_c2_eq : known.c2.result ≡ u32_at known.args.ap.now (known.col.j + 1) =
+            grind_qf only
+                ( known.c2.is
+                , known.element-ap-2.is
+                , get_elem?-eq-get_or known.args.ap.now 0 {n = known.col.j + 1} (omega known.requires.valid.0)
+                ) in
+        omega (h_ap2, h_c2_eq) in
+    let hp_lt : known.nnz.p < known.args.nnz = omega (known.nnz-test.is, hc2) in
+    let hax : known.element-ax.value ≡ lane_f64 known.args.ax.now known.nnz.p =
+        grind_qf only
+            ( known.element-ax.is
+            , get_elem?-eq-get_or known.args.ax.now canonical_nan {n = known.nnz.p} (omega known.requires.lens.0)
+            ) in
+    let hai : known.element-ai.value ≡ u32_at known.args.ai.now known.nnz.p =
+        grind_qf only
+            ( known.element-ai.is
+            , get_elem?-eq-get_or known.args.ai.now 0 {n = known.nnz.p} (omega known.requires.valid.1)
+            ) in
+    let hrow_lt : known.row.result < known.args.m =
+        let h_ai = known.requires.valid.4 known.nnz.p hp_lt in
+        omega (h_ai, known.row.is, hai) in
+    let hx : known.element-x.value ≡ lane_f64 known.args.x.now (u32_at known.args.ai.now known.nnz.p) =
+        grind_qf only
+            ( known.element-x.is
+            , known.row.is
+            , hai
+            , get_elem?-eq-get_or known.args.x.now canonical_nan {n = known.row.result} (omega known.requires.lens.1)
+            ) in
+    let hcanon :
+        fir_mac64 known.nnz.yj known.element-ax.value known.element-x.value
+        ≡ fir_mac64 (canonicalize known.nnz.yj) known.element-ax.value known.element-x.value =
+        sym (add-canon-l binary64 known.nnz.yj _) in
+    let hval :
+        canonicalize known.fir_mac64-yj.result
+        ≡ col_accum_ieee known.args.ax.now known.args.ai.now known.args.x.now
+            (lane_f64 known.args.y.old known.col.j)
+            known.c1.result (known.p.result - known.c1.result) =
+        known.fir_mac64-yj.ensures.value
+        ∙ hcanon
+        ∙ grind_qf only (inv.2, hax, hx, hp)
+        ∙ sym (ap (col_accum_ieee known.args.ax.now known.args.ai.now known.args.x.now
+                     (lane_f64 known.args.y.old known.col.j) known.c1.result) hstep) in
+    (omega, omega, hval)
+
+pub scs_accum_by_atrans_base-col-preserved {𝓁} : scs_accum_by_atrans_base-col-preserved-goal {𝓁}
+scs_accum_by_atrans_base-col-preserved known =
+    let inv = known.col.invariant in
+    let ninv = known.nnz.invariant in
+    let hc1 : known.c1.result ≡ u32_at known.args.ap.now known.col.j =
+        grind_qf only
+            ( known.c1.is
+            , known.element-ap.is
+            , get_elem?-eq-get_or known.args.ap.now 0 {n = known.col.j} (omega known.requires.valid.0)
+            ) in
+    let hc2 : known.c2.result ≡ u32_at known.args.ap.now (known.col.j + 1) =
+        grind_qf only
+            ( known.c2.is
+            , known.element-ap-2.is
+            , get_elem?-eq-get_or known.args.ap.now 0 {n = known.col.j + 1} (omega known.requires.valid.0)
+            ) in
+    let hp : known.nnz.p ≡ known.c2.result = omega in
+    ( omega
+    , grind (lengths, inv.1)
+    , λ k hk.
+        let cases : (k < known.col.j) ⊎ (k ≡ known.col.j) = omega in
+        elim cases
+        [ inl hlt ↦ grind (elements, inv.1, inv.2 k hlt)
+        | inr heq ↦
+            let hlane :
+                clane_f64 (set known.col.y known.col.j known.nnz.yj) k
+                ≡ canonicalize known.nnz.yj =
+                grind (elements, inv.1, heq) in
+            hlane ∙ grind_qf only (ninv.2, hc1, hc2, hp, heq)
+        ]
+    , λ k hge hlt. grind (elements, inv.1, inv.3 k omega hlt)
+    )

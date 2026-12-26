@@ -1,0 +1,53 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! C ABI bridge for verified `scs` CSC transpose-SpMV kernels
+//! (`scs_base::scs_accum_by_atrans_base` and `scs_opt::scs_accum_by_atrans_opt`).
+
+ghost {
+    from Rattle.dsp_core.specs use valid_csr
+};
+
+#[unsafe(no_mangle)]
+pub extern "C" fn scs_rattle_accum_by_atrans_base(
+    n: usize,
+    m: usize,
+    nnz: usize,
+    ap: &[u32],
+    ai: &[u32],
+    ax: &[f64],
+    x: &[f64],
+    y: &mut [f64],
+)
+    requires valid { valid_csr ap.now ai.now nnz m n }
+    requires lens {
+        (length ax.now ≡ nnz)
+        × (length x.now ≡ m)
+        × (length y.old ≡ n)
+    }
+    ensures len { length y.new ≡ n }
+{
+    scs_base::scs_accum_by_atrans_base(n, m, nnz, ap, ai, ax, x, y);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn scs_rattle_accum_by_atrans_opt(
+    n: usize,
+    m: usize,
+    nnz: usize,
+    ap: &[u32],
+    ai: &[u32],
+    ax: &[f64],
+    x: &[f64],
+    y: &mut [f64],
+)
+    requires valid { valid_csr ap.now ai.now nnz m n }
+    requires lens {
+        (length ax.now ≡ nnz)
+        × (length x.now ≡ m)
+        × (length y.old ≡ n)
+    }
+    ensures len { length y.new ≡ n }
+{
+    scs_opt::scs_accum_by_atrans_opt(n, m, nnz, ap, ai, ax, x, y);
+}
