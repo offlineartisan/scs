@@ -16,23 +16,23 @@ trap cleanup EXIT
 echo "=== [1/6] Bazel Rattle proofs & libscs_rattle.so ==="
 (
   cd "$RATTLE_OPT"
-  bazel test --disk_cache="$DISK_CACHE" \
+  bazel test --override_module=rattle="${RATTLE_DSP:-$HOME/rattle}/rattle" --override_module=rattle_dsp_proofs="${RATTLE_DSP:-$HOME/rattle}/proofs" --disk_cache="$DISK_CACHE" \
     @rattle_dsp_proofs//dsp_core:dsp_core_test //base/... //opt/...
-  bazel build --disk_cache="$DISK_CACHE" //:scs_bridge //:libscs_rattle.so
+  bazel build --override_module=rattle="${RATTLE_DSP:-$HOME/rattle}/rattle" --override_module=rattle_dsp_proofs="${RATTLE_DSP:-$HOME/rattle}/proofs" --disk_cache="$DISK_CACHE" //:scs_bridge //:libscs_rattle.so
   mkdir -p build
   cp -f bazel-bin/libscs_rattle.so build/libscs_rattle.so
 )
 
 echo "=== [2/6] Zero-axiom & zero-duplicate audit ==="
 if grep -rnE '^\s*axiom\b|\bunproved\b|proved\s*=\s*False' \
-  "$RATTLE_OPT" /home/offlineartisan/rattle/proofs/dsp_core \
+  "$RATTLE_OPT" ${RATTLE_DSP:-$HOME/rattle}/proofs/dsp_core \
   --include='*.antt' --include='*.rt' --include='BUILD.bazel'; then
   echo "ERROR: axiom or proved=False found!"
   exit 1
 fi
 echo "0 axioms confirmed."
 
-DUP_OUT=$(python3 /home/offlineartisan/rattle/docs/dsp/tools/dup_scan.py --min 2 --extra "$RATTLE_OPT")
+DUP_OUT=$(python3 ${RATTLE_DSP:-$HOME/rattle}/docs/dsp/tools/dup_scan.py --min 2 --extra "$RATTLE_OPT")
 echo "$DUP_OUT"
 if echo "$DUP_OUT" | grep -qE '^[[:space:]]*[2-9][[:space:]]'; then
   echo "ERROR: duplicate definitions found!"
