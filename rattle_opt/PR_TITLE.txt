@@ -1,0 +1,1 @@
+Speed up SCS(accum_by_atrans) with 4-way unrolling and optional AVX2/FMA
